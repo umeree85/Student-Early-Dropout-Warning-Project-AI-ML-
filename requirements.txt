@@ -1,0 +1,6 @@
+# Libraries: app chalane aur deploy karne ke liye
+streamlit
+pandas
+numpy
+scikit-learn
+openpyxl
