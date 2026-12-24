@@ -19,8 +19,15 @@ KEYS = ["StudentID", "Name", "Semester", "Course", "CreditHours"]
 MARKS = [c for cols in ITEMS.values() for c in cols]
 MIN_HISTORY = 30
 
+# CGPA conditions: sir ki fixed values (app se edit nahi hoti)
+PASSING, LOW, MEDIUM = 2.00, 1.90, 1.85
 
-# Sample data: demo ke liye nakli students (asli nahi)
+
+# Sample data: demo ke liye farzi students (asli nahi)
+NAMES = ["Ali Raza", "Ayesha Khan", "Bilal Ahmed", "Hira Fatima", "Usman Tariq", "Zainab Noor",
+         "Hamza Sheikh", "Maryam Iqbal", "Saad Mahmood", "Iqra Javed", "Danish Ali", "Sana Malik"]
+
+
 def sample_workbook(with_data=True):
     rng = np.random.default_rng(7)
     setup = pd.DataFrame({"Component": list(ITEMS), "Weight": [10, 10, 20, 20, 40],
@@ -36,7 +43,7 @@ def sample_workbook(with_data=True):
             if not final and i <= 3:
                 ability = 0.60
             for course, credit in courses:
-                row = {"StudentID": f"{prefix}{i:03d}", "Name": f"Sample Student {i}",
+                row = {"StudentID": f"{prefix}{i:03d}", "Name": NAMES[i - 1] if prefix == "S" else f"Past Student {i}",
                        "Semester": semester, "Course": course, "CreditHours": credit}
                 for comp, cols in ITEMS.items():
                     for col in cols:
@@ -68,20 +75,20 @@ def sample_workbook(with_data=True):
 def check_marks(df, max_of, sheet):
     missing = [c for c in KEYS + MARKS if c not in df.columns]
     if missing:
-        raise ValueError(f"{sheet} sheet mein columns missing: {', '.join(missing)}")
+        raise ValueError(f"{sheet} sheet is missing columns: {', '.join(missing)}")
     if df[KEYS].isna().any().any():
-        raise ValueError(f"{sheet}: StudentID, Name, Semester, Course, CreditHours khali nahi ho sakte")
+        raise ValueError(f"{sheet}: StudentID, Name, Semester, Course and CreditHours cannot be empty")
     if df.duplicated(["StudentID", "Semester", "Course"]).any():
-        raise ValueError(f"{sheet}: ek student ka course do dafa likha hai")
+        raise ValueError(f"{sheet}: a course is listed twice for the same student")
     if not (pd.to_numeric(df.CreditHours, errors="coerce") > 0).all():
-        raise ValueError(f"{sheet}: CreditHours 0 se bara number ho")
+        raise ValueError(f"{sheet}: CreditHours must be a number above 0")
     for comp, cols in ITEMS.items():
         for col in cols:
             values = pd.to_numeric(df[col], errors="coerce")
             bad = (values.isna() & df[col].notna()) | (values < 0) | (values > max_of[comp])
             if bad.any():
                 rows = ", ".join(str(i + 2) for i in df.index[bad][:5])
-                raise ValueError(f"{sheet}: {col} mein ghalat value, Excel row {rows} (0 se {max_of[comp]})")
+                raise ValueError(f"{sheet}: {col} has an invalid value in Excel row {rows} (allowed: 0 to {max_of[comp]})")
             df[col] = values
 
 
@@ -128,14 +135,13 @@ def predict_courses(marks, weight_of, max_of, grades, trained):
     weights = pd.Series(weight_of)
     current = (pct * weights).sum(axis=1, min_count=1) / (pct.notna() * weights).sum(axis=1)
     filled = pct.apply(lambda col: col.fillna(current))
-    method = pd.Series("Current average", index=marks.index)
-    method[pct.Final.notna()] = "Actual final"
+    method = pd.Series("Predicted", index=marks.index)
+    method[pct.Final.notna()] = "Actual"
     if trained and trained[1] < trained[2]:
         features = ["Quiz", "Assignment", "Sessional", "Mid"]
         use = pct.Final.isna() & pct[features].notna().all(axis=1)
         if use.any():
             filled.loc[use, "Final"] = trained[0].predict(pct.loc[use, features])
-            method[use] = "ML prediction"
     total = (filled * weights).sum(axis=1, min_count=1) / weights.sum()
     result = marks[KEYS].copy()
     for comp in ITEMS:
@@ -143,7 +149,7 @@ def predict_courses(marks, weight_of, max_of, grades, trained):
     result["Predicted %"] = total.round(1)
     points = np.interp(total.fillna(0), grades.Percentage, grades.GradePoint)
     result["GradePoint"] = pd.Series(points, index=marks.index).where(total.notna()).round(2)
-    result["Method"] = method.where(total.notna(), "No marks")
+    result["Final exam"] = method.where(total.notna(), "No marks")
     weakest = pct.drop(columns="Final")
     result["Weakest area"] = weakest.apply(
         lambda r: r.idxmin() if r.notna().any() else "-", axis=1)
@@ -162,15 +168,15 @@ def analyse(file, passing, low, medium):
     book = pd.read_excel(file, sheet_name=None)
     for sheet in ["Marks", "Setup", "Grades"]:
         if sheet not in book:
-            raise ValueError(f"'{sheet}' sheet missing hai. Template use karein.")
+            raise ValueError(f"'{sheet}' sheet is missing. Please use the template.")
     setup = book["Setup"].set_index("Component")
     if set(ITEMS) - set(setup.index):
-        raise ValueError("Setup sheet mein paanchon components hone chahiye")
+        raise ValueError("The Setup sheet must list all five components")
     weight_of, max_of = setup.Weight.to_dict(), setup.MaxMarks.to_dict()
     grades = book["Grades"].sort_values("Percentage")
     marks = book["Marks"]
     if marks.empty:
-        raise ValueError("Marks sheet khali hai")
+        raise ValueError("The Marks sheet is empty")
     check_marks(marks, max_of, "Marks")
     trained = None
     history = book.get("History")
@@ -216,41 +222,35 @@ def report(courses, semesters, overall):
 # Page: title aur sidebar ki settings
 st.set_page_config(page_title="Student Early Warning System", page_icon="🎓", layout="wide")
 st.title("🎓 Student Early Warning System")
+st.caption("Course, semester and CGPA risk analysis for instructors")
 with st.sidebar:
     st.header("CGPA conditions")
-    passing = st.number_input("Passing CGPA", 0.0, 4.0, 2.00, 0.05)
-    low = st.number_input("Low Risk from", 0.0, 4.0, 1.90, 0.05)
-    medium = st.number_input("Medium Risk from", 0.0, 4.0, 1.85, 0.05)
-    st.caption("Medium se neeche High Risk.")
+    st.markdown(f"""
+| CGPA | Result |
+|---|---|
+| {PASSING:.2f} or above | Pass |
+| {LOW:.2f} to {PASSING - 0.01:.2f} | Low Risk |
+| {MEDIUM:.2f} to {LOW - 0.01:.2f} | Medium Risk |
+| Below {MEDIUM:.2f} | High Risk |
+""")
     st.download_button("Download blank template", sample_workbook(False), "template.xlsx")
     st.download_button("Download sample data", sample_workbook(), "sample_data.xlsx")
 
 # Upload: instructor ki Excel sheet
-upload = st.file_uploader("Instructor Excel sheet upload karein", type="xlsx")
-demo = st.checkbox("Demo: sample (nakli) data dekhein")
+upload = st.file_uploader("Upload the instructor’s Excel sheet", type="xlsx")
+demo = st.checkbox("Show demo (sample data)")
 source = upload if upload else (io.BytesIO(sample_workbook()) if demo else None)
-if not passing >= low >= medium:
-    st.error("Order yeh ho: Passing >= Low >= Medium")
-    st.stop()
+if demo and not upload:
+    st.caption("Sample data for demonstration. These are not real students.")
 if source is None:
-    st.info("Template download karein, marks bharein aur yahan upload karein. "
-            "Jo quiz ya exam abhi nahi hua usay khali chhorein; absent ko 0 likhein.")
+    st.info("Download the template, fill in the marks and upload it here. "
+            "Leave a quiz or exam empty if it has not been held yet; enter 0 for absent.")
     st.stop()
 try:
-    courses, semesters, overall, trained = analyse(source, passing, low, medium)
+    courses, semesters, overall, trained = analyse(source, PASSING, LOW, MEDIUM)
 except Exception as error:
-    st.error(f"Sheet process nahi hui: {error}")
+    st.error(f"Could not process the sheet: {error}")
     st.stop()
-
-# Model info: ML chal raha hai ya simple average
-if trained and trained[1] < trained[2]:
-    _, error, baseline, count = trained
-    st.success(f"ML model {count} purane records par train hua. Final exam ka average error: "
-               f"{error:.1f}% (simple average ka: {baseline:.1f}%).")
-elif trained:
-    st.warning("ML model simple average se behtar nahi nikla, is liye current average use ho rahi hai.")
-else:
-    st.warning(f"History mein {MIN_HISTORY}+ records nahi, is liye current average use ho rahi hai.")
 
 # Tabs: CGPA, semester, course aur student ka alag view
 tab1, tab2, tab3, tab4 = st.tabs(["CGPA overview", "Semester", "Course", "Student detail"])
@@ -272,10 +272,20 @@ with tab4:
     sid = st.selectbox("Student ID", sorted(courses.StudentID.astype(str).unique()))
     one = courses[courses.StudentID.astype(str) == sid]
     st.dataframe(one[["Semester", "Course", "Predicted %", "GradePoint", "Risk",
-                      "Weakest area", "Method"]], hide_index=True)
+                      "Weakest area", "Final exam"]], hide_index=True)
     st.subheader("Quiz, Assignment, Sessional, Mid, Final (%)")
     chart = one.set_index("Course")[[c + " %" for c in ITEMS]]
     st.bar_chart(chart, stack=False)
+
+# Model details: viva ke liye, band rehta hai
+with st.expander("How is the final exam predicted?"):
+    if trained and trained[1] < trained[2]:
+        _, error, baseline, count = trained
+        st.write(f"A Linear Regression model trained on {count} past records. Average error on "
+                 f"test students: {error:.1f}% (simple average: {baseline:.1f}%).")
+    else:
+        st.write("From the student's current average, because there is not enough past data "
+                 "for a better model.")
 
 # Download: poori report Excel mein
 st.download_button("Download full report", report(courses, semesters, overall), "risk_report.xlsx")
